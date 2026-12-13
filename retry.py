@@ -35,6 +35,10 @@ def set_found(found):
 
 
 def main():
+    # 비밀값 앞뒤의 BOM·공백 제거 (PowerShell로 등록할 때 붙을 수 있음)
+    for name in REQUIRED_ENV:
+        if name in os.environ:
+            os.environ[name] = os.environ[name].lstrip("﻿").strip() + ("\n" if name == "OCI_KEY" else "")
     missing = [name for name in REQUIRED_ENV if not os.environ.get(name)]
     if missing:
         print("환경 변수 누락: " + ", ".join(missing))
