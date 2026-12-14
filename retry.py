@@ -3,7 +3,6 @@
 import os
 import re
 import sys
-import time
 
 
 INSTANCE_NAME = "ai-server"
@@ -27,11 +26,49 @@ def safe_message(message):
     return sanitized[:200]
 
 
-def set_found(found):
+OCPU, MEMORY_GB = 2, 12  # Always Free A1 한도 (Oracle 공식 문서 기준)
+
+# 다시 시도해도 해결되지 않는 오류: 워크플로를 멈추고 알린다
+STOP_CODES = {
+    "LimitExceeded",
+    "QuotaExceeded",
+    "NotAuthenticated",
+    "NotAuthorizedOrNotFound",
+    "InvalidParameter",
+}
+
+
+def write_output(name, value):
     output_file = os.environ.get("GITHUB_OUTPUT")
     if output_file:
         with open(output_file, "a", encoding="utf-8") as output:
-            output.write(f"found={'true' if found else 'false'}\n")
+            output.write(f"{name}={value}\n")
+
+
+def set_found(found):
+    write_output("found", "true" if found else "false")
+
+
+def stop_with(message):
+    """재시도해도 소용없는 오류: 메시지를 남기고 워크플로를 멈추게 한다."""
+    message = safe_message(message)
+    print(f"중단: {message}")
+    write_output("stop", "true")
+    write_output("stop_reason", message.replace("\n", " "))
+
+
+def handle_service_error(error):
+    code = getattr(error, "code", "") or ""
+    status = getattr(error, "status", 0)
+    text = getattr(error, "message", "") or ""
+    if "capacity" in text.lower():
+        print(f"자리 없음: {OCPU} OCPU/{MEMORY_GB}GB")
+    elif status == 429 or code == "TooManyRequests":
+        print("요청 과다(429): 다음 실행에서 다시 시도")
+    elif code in STOP_CODES or status in (400, 401):
+        stop_with(f"{status} {code}: {text}")
+    else:
+        print(safe_message(f"오류({status} {code}): {text}"))
 
 
 def main():
@@ -100,8 +137,7 @@ def main():
         set_found(False)
         return 0
 
-    slot = int(time.time() // 600) % 2
-    ocpu, memory = (4, 24) if slot == 0 else (2, 12)
+    ocpu, memory = OCPU, MEMORY_GB
     details = oci.core.models.LaunchInstanceDetails(
         compartment_id=compartment_id,
         availability_domain=availability_domain,
@@ -126,14 +162,7 @@ def main():
             f"({instance.lifecycle_state}) - 다음 실행에서 확인"
         )
     except oci.exceptions.ServiceError as error:
-        if "capacity" in (error.message or "").lower():
-            print(f"자리 없음: {ocpu} OCPU/{memory}GB")
-        else:
-            print(
-                safe_message(
-                    f"오류({error.status} {error.code}): {error.message or ''}"
-                )
-            )
+        handle_service_error(error)
     set_found(False)
     return 0
 
@@ -142,7 +171,13 @@ if __name__ == "__main__":
     try:
         exit_code = main()
     except Exception as error:
-        print(safe_message(f"오류({type(error).__name__}): {error}"))
+        if type(error).__name__ == "ServiceError":
+            # 서버 목록 조회 등에서 난 인증·권한 오류도 같은 규칙으로 처리
+            handle_service_error(error)
+        elif type(error).__name__ in ("InvalidConfig", "InvalidKeyFilePath", "InvalidPrivateKey"):
+            stop_with(f"설정 오류({type(error).__name__}): {error}")
+        else:
+            print(safe_message(f"오류({type(error).__name__}): {error}"))
         set_found(False)
         exit_code = 0
     sys.exit(exit_code)
