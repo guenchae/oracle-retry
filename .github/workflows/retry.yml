@@ -18,14 +18,18 @@ concurrency:
 jobs:
   retry:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 350
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: 저장소 체크아웃
+        uses: actions/checkout@v4
+      - name: Python 설정
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install oci
+      - name: OCI 라이브러리 설치
+        run: pip install oci
       - id: retry
+        name: Oracle 재시도
         run: python retry.py
         env:
           OCI_USER: ${{ secrets.OCI_USER }}
@@ -34,7 +38,9 @@ jobs:
           OCI_REGION: ${{ secrets.OCI_REGION }}
           OCI_KEY: ${{ secrets.OCI_KEY }}
           SSH_PUB: ${{ secrets.SSH_PUB }}
+          LOOP_MINUTES: '330'
       - if: steps.retry.outputs.found == 'true'
+        name: 서버 생성 완료 알림
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -42,6 +48,7 @@ jobs:
           gh workflow disable retry.yml
           gh issue create --title "Oracle 서버 생성 완료" --body "Claude에게 '서버 만들어졌어'라고 알려 주세요."
       - if: steps.retry.outputs.stop == 'true'
+        name: 재시도 중단 알림
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -53,3 +60,14 @@ jobs:
           오류: $STOP_REASON
 
           Claude에게 이 내용을 알려 주세요."
+      - name: 다음 실행 예약
+        # 재시도 단계가 실패(설정 문제 등)하면 이어 띄우지 않는다: 실패 실행이 끝없이 반복되는 것을 막음
+        # 앞 단계(설치 등)가 실패해 재시도 단계가 건너뛰어졌으면 5분 쉬고 다시 띄운다
+        if: ${{ !cancelled() && steps.retry.outcome != 'failure' && steps.retry.outputs.found != 'true' && steps.retry.outputs.stop != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RETRY_OUTCOME: ${{ steps.retry.outcome }}
+        run: |
+          if [ "$RETRY_OUTCOME" != "success" ]; then sleep 300; fi
+          gh workflow run retry.yml --ref main
